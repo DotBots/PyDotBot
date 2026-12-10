@@ -407,7 +407,7 @@ def test_flash_swarmit_sandbox_net_id_from_the_site(
 def test_info_reports_provisioned(runner, _no_nrfjprog_gate, monkeypatch):
     monkeypatch.setattr(
         "dotbot.firmware.flash.read_config_report",
-        lambda sn=None: ("1234", "BDF2B04BC00D2725"),
+        lambda sn=None: ("1234", "BDF2B04BC00D2725", "off"),
     )
     result = runner.invoke(device_cmd, ["info", "--probe", "77", "-y"])
     assert result.exit_code == 0, result.output
@@ -416,13 +416,23 @@ def test_info_reports_provisioned(runner, _no_nrfjprog_gate, monkeypatch):
     assert "BDF2B04BC00D2725" in result.output
 
 
+def test_info_reports_the_autostart_policy(runner, _no_nrfjprog_gate, monkeypatch):
+    monkeypatch.setattr(
+        "dotbot.firmware.flash.read_config_report",
+        lambda sn=None: ("1234", "BDF2B04BC00D2725", "power-on"),
+    )
+    result = runner.invoke(device_cmd, ["info", "-y"])
+    assert result.exit_code == 0, result.output
+    assert "autostart: power-on" in result.output
+
+
 def test_info_reports_unprovisioned_without_failing(
     runner, _no_nrfjprog_gate, monkeypatch
 ):
     """A blank board is a normal state — exit 0, report + fix hint."""
     monkeypatch.setattr(
         "dotbot.firmware.flash.read_config_report",
-        lambda sn=None: ("unprovisioned", "BDF2B04BC00D2725"),
+        lambda sn=None: ("unprovisioned", "BDF2B04BC00D2725", "off"),
     )
     result = runner.invoke(device_cmd, ["info", "-y"])
     assert result.exit_code == 0, result.output
@@ -447,7 +457,7 @@ def test_info_warns_and_aborts_without_confirmation(
     called = []
     monkeypatch.setattr(
         "dotbot.firmware.flash.read_config_report",
-        lambda sn=None: called.append(sn) or ("1234", "BDF2B04BC00D2725"),
+        lambda sn=None: called.append(sn) or ("1234", "BDF2B04BC00D2725", "off"),
     )
     result = runner.invoke(device_cmd, ["info"], input="n\n")
     assert result.exit_code != 0
@@ -458,7 +468,7 @@ def test_info_warns_and_aborts_without_confirmation(
 def test_info_yes_flag_skips_the_prompt(runner, _no_nrfjprog_gate, monkeypatch):
     monkeypatch.setattr(
         "dotbot.firmware.flash.read_config_report",
-        lambda sn=None: ("1234", "BDF2B04BC00D2725"),
+        lambda sn=None: ("1234", "BDF2B04BC00D2725", "off"),
     )
     result = runner.invoke(device_cmd, ["info", "-y"])
     assert result.exit_code == 0, result.output
@@ -532,13 +542,32 @@ def test_the_sandbox_page_without_a_calibration_is_erased_past_the_net_id():
     from dotbot.firmware.flash import swarmit_config_page
 
     page = swarmit_config_page(0x1234)
-    assert len(page) == 872
+    assert len(page) == 876
     assert page[:12] == bytes.fromhex("50525357" "01000000" "34120000")
-    assert page[12:] == b"\xff" * 860
+    assert page[12:872] == b"\xff" * 860
+    # autostart off, written explicitly, then the reserved bytes erased.
+    assert page[872:] == bytes.fromhex("00ffffff")
+
+
+@pytest.mark.parametrize("name,value", [("off", 0), ("power-on", 1)])
+def test_the_sandbox_page_carries_the_autostart_policy_at_872(name, value):
+    from dotbot.firmware.flash import autostart_name, swarmit_config_page
+
+    page = swarmit_config_page(0x1234, autostart=name)
+    assert page[872] == value
+    assert page[873:] == b"\xff" * 3
+    assert autostart_name(page[872]) == name
+
+
+def test_an_erased_or_unknown_autostart_byte_reads_as_off():
+    from dotbot.firmware.flash import autostart_name
+
+    assert autostart_name(0xFF) == "off"
+    assert autostart_name(3) == "off"
 
 
 def test_the_sandbox_page_with_a_calibration_is_pinned(tmp_path):
-    """swarmit_config_t, 872 bytes, for the fixture file shared with swarmit."""
+    """swarmit_config_t, 876 bytes, for the fixture file shared with swarmit."""
     import hashlib
 
     from dotbot.firmware.flash import load_calibration_file, swarmit_config_page
@@ -548,9 +577,10 @@ def test_the_sandbox_page_with_a_calibration_is_pinned(tmp_path):
     path.write_text(FIXTURE_TOML, encoding="utf-8")
     page = swarmit_config_page(0x1234, load_calibration_file(path))
 
-    assert len(page) == 872
+    assert len(page) == 876
     assert page[:16].hex() == "50525357010000003412000004010000"
-    assert hashlib.sha256(page).hexdigest() == (
+    assert page[872:] == bytes.fromhex("00ffffff")
+    assert hashlib.sha256(page[:872]).hexdigest() == (
         "c96414cbab5c61fc2bd78d0559dad586d2270c57ea87f10054c1e79f62d1b791"
     )
     # Stations 2 and 8 in their slots, every other slot erased; each
@@ -607,6 +637,16 @@ def test_the_manifest_cache_misses_on_the_old_magic(tmp_path):
         assert not manifest_matches(payload, "dotbot-v3", "local", "1234")
     gateway = build_manifest_payload(tmp_path / "g.hex", "gateway", "local", "1234")
     assert gateway["magic"] == "0x5753524D"
+
+
+def test_the_manifest_cache_misses_on_another_autostart_policy(tmp_path):
+    from dotbot.firmware.flash import build_manifest_payload, manifest_matches
+
+    payload = build_manifest_payload(
+        tmp_path / "c.hex", "dotbot-v3", "local", "1234", autostart="power-on"
+    )
+    assert manifest_matches(payload, "dotbot-v3", "local", "1234", None, "power-on")
+    assert not manifest_matches(payload, "dotbot-v3", "local", "1234", None, "off")
 
 
 def test_intelhex_is_a_core_dependency():
@@ -1629,3 +1669,153 @@ def test_flash_from_another_sources_checkout_names_the_right_one(tmp_path):
     assert "is a swarmit source folder" in message
     assert "mari-gateway builds from a mari source folder" in message
     assert "dotbot fw build mari-gateway --path /path/to/mari" in message
+
+
+# ── --autostart: the policy the sandbox config page carries ─────────────
+
+
+def _flash_sandbox(runner, tmp_path, monkeypatch, *extra, config=None):
+    """Run `device flash swarmit-sandbox`, returning what flash_role got."""
+    from dotbot.cli.main import cli
+
+    calls = {}
+    monkeypatch.setattr(
+        "dotbot.firmware.flash.flash_role",
+        lambda role, **kw: calls.update(role=role, kw=kw),
+    )
+    argv = ["device", "flash", "swarmit-sandbox", "--swarm-id", "1234", *extra]
+    if config is not None:
+        argv = ["-c", str(_write_cfg(tmp_path, config)), *argv]
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        result = runner.invoke(cli, argv)
+    assert result.exit_code == 0, result.output
+    return calls["kw"]["autostart"]
+
+
+@pytest.mark.parametrize(
+    "flag, env, config, expected",
+    [
+        ((), None, None, "off"),
+        ((), None, "power-on", "power-on"),
+        ((), "power-on", "off", "power-on"),
+        (("--autostart", "off"), "power-on", "power-on", "off"),
+    ],
+)
+def test_autostart_resolves_flag_then_env_then_config_then_off(
+    runner, _no_nrfjprog_gate, tmp_path, monkeypatch, flag, env, config, expected
+):
+    monkeypatch.delenv("DOTBOT_DEVICE_AUTOSTART", raising=False)
+    if env is not None:
+        monkeypatch.setenv("DOTBOT_DEVICE_AUTOSTART", env)
+    text = f'[device]\nautostart = "{config}"\n' if config else None
+    assert _flash_sandbox(runner, tmp_path, monkeypatch, *flag, config=text) == expected
+
+
+def test_an_unknown_autostart_from_the_environment_is_refused(
+    runner, _no_nrfjprog_gate, tmp_path, monkeypatch
+):
+    from dotbot.cli.main import cli
+
+    monkeypatch.setenv("DOTBOT_DEVICE_AUTOSTART", "always")
+    monkeypatch.setattr(
+        "dotbot.firmware.flash.flash_role", lambda *a, **kw: pytest.fail("flashed")
+    )
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        result = runner.invoke(
+            cli, ["device", "flash", "swarmit-sandbox", "--swarm-id", "1234"]
+        )
+    assert result.exit_code != 0
+    assert "DOTBOT_DEVICE_AUTOSTART" in result.output
+    assert "off, power-on" in result.output
+
+
+def test_an_unknown_autostart_in_the_config_file_is_refused(tmp_path):
+    from dotbot.config import ConfigError, load_config
+
+    path = _write_cfg(tmp_path, '[device]\nautostart = "always"\n')
+    with pytest.raises(ConfigError, match="autostart"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["mari-gateway", "--swarm-id", "1234", "--autostart", "power-on"],
+        ["spin", "--autostart", "power-on"],
+        ["firmware.hex", "--autostart", "off"],
+    ],
+)
+def test_autostart_is_refused_outside_the_sandbox_role(
+    runner, _no_nrfjprog_gate, monkeypatch, argv
+):
+    monkeypatch.setattr(
+        "dotbot.firmware.flash.flash_role", lambda *a, **kw: pytest.fail("flashed")
+    )
+    result = runner.invoke(device_cmd, ["flash", *argv])
+    assert result.exit_code != 0
+    assert "--autostart only applies to swarmit-sandbox" in result.output
+
+
+@pytest.mark.parametrize("policy", ["off", "power-on"])
+def test_flash_role_states_the_autostart_policy_it_writes(
+    tmp_path, monkeypatch, capsys, policy
+):
+    fw_root = tmp_path / "swarmit-local"
+    fw_root.mkdir()
+    for name in SWARMIT_ROLE_FILES:
+        (fw_root / name).write_text("")
+    pages = []
+    _fake_hardware(monkeypatch, {})
+    monkeypatch.setattr(
+        flash,
+        "create_config_hex",
+        lambda dest, page: pages.append(page) or dest.write_text(""),
+    )
+    monkeypatch.setattr(flash, "pick_last_jlink_snr", lambda: "770000000")
+    flash.flash_role(
+        "dotbot-v3",
+        net_id=(0x1234, "1234"),
+        fw_version="local",
+        bin_dir=tmp_path,
+        autostart=policy,
+    )
+    assert f"[INFO] autostart: {policy}\n" in capsys.readouterr().out
+    assert pages[0][872] == flash.AUTOSTART_POLICIES[policy]
+
+
+def test_flash_role_without_a_policy_writes_and_states_off(
+    tmp_path, monkeypatch, capsys
+):
+    fw_root = tmp_path / "swarmit-local"
+    fw_root.mkdir()
+    for name in SWARMIT_ROLE_FILES:
+        (fw_root / name).write_text("")
+    pages = []
+    _fake_hardware(monkeypatch, {})
+    monkeypatch.setattr(
+        flash,
+        "create_config_hex",
+        lambda dest, page: pages.append(page) or dest.write_text(""),
+    )
+    monkeypatch.setattr(flash, "pick_last_jlink_snr", lambda: "770000000")
+    flash.flash_role(
+        "dotbot-v3", net_id=(0x1234, "1234"), fw_version="local", bin_dir=tmp_path
+    )
+    assert "[INFO] autostart: off\n" in capsys.readouterr().out
+    assert pages[0][872] == 0
+
+
+def test_read_autostart_reads_the_low_byte_at_offset_872(monkeypatch):
+    from dotbot.firmware import nrf
+
+    seen = {}
+
+    def fake(args):
+        seen["args"] = args
+        return "0x0103FB68: FFFFFF01\n"
+
+    monkeypatch.setattr(nrf, "which_tool", lambda *a, **kw: "nrfjprog")
+    monkeypatch.setattr(nrf, "run_capture", fake)
+    assert nrf.read_autostart() == 1
+    assert "0x0103FB68" in seen["args"]
+    assert "CP_NETWORK" in seen["args"]

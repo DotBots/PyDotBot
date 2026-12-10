@@ -190,6 +190,7 @@ var is `DOTBOT_FW_SOURCES_<KEY>` (`DOTBOT_FW_SOURCES_DOTBOT_FIRMWARE`).
 |---|---|
 | `board` | Target board for flashing. |
 | `probe` | The J-Link serial-number prefix selecting a probe (`--probe`). |
+| `autostart` | When a robot flashed with `device flash swarmit-sandbox` starts its app by itself: `off` (default) or `power-on` (`--autostart`, env `DOTBOT_DEVICE_AUTOSTART`). Read on every flash, since the flash rewrites the whole config page. |
 
 `[run.controller]`, the controller (`dotbot run controller`, `run simulator`):
 

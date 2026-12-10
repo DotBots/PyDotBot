@@ -81,7 +81,7 @@ id, in `~/.dotbot/dotbot.toml`; `dotbot swarm` reads it like the other
 `dotbot` commands (pass `--conn` / `--swarm-id` to override). If the broker
 needs a login, save it once with `dotbot config login argus.paris.inria.fr`,
 or set `DOTBOT_MQTT_USER` / `DOTBOT_MQTT_PASS` for one run. The commands that act on robots
-(`flash`, `start`, `stop`, `reset`) first print one line naming the site, broker
+(`flash`, `start`, `stop`, `reset`, `autostart`) first print one line naming the site, broker
 and swarm id they use and where each came from.
 
 ## 5. Operate the fleet
@@ -94,9 +94,16 @@ dotbot swarm stop                                  # back to bootloader (before 
 dotbot swarm start                                 # (re)start the loaded app
 dotbot swarm monitor                               # tail SWARMIT_EVENT_LOG from bots
 dotbot swarm message "hello"                       # custom text to the bots
+dotbot swarm autostart power-on                    # run the app at every power-on, no gateway needed
 ```
 
 To replace a running experiment: `stop`, then `flash ... -ys`.
+
+`swarm autostart off|power-on` stores when each robot starts its app by
+itself, the same setting `dotbot device flash swarmit-sandbox --autostart`
+writes by cable (see [device](device.md)). Only robots in the bootloader take
+it, so `stop` first; a robot that takes a new policy restarts into the
+bootloader. `dotbot swarm info` shows the policy each robot holds.
 
 ### Flash by name
 

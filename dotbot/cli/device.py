@@ -25,7 +25,8 @@ from dotbot.cli._artifacts import (
     ensure_nrfjprog,
     resolve_app_artifact,
 )
-from dotbot.cli._cfg import from_config, on_commandline
+from dotbot.cli._cfg import from_config, on_commandline, resolved_from_config
+from dotbot.firmware.flash import AUTOSTART_POLICIES, DEFAULT_AUTOSTART
 from dotbot.firmware.schedules import MARI_SCHEDULES, describe_schedules
 
 
@@ -68,7 +69,13 @@ FLASH_TARGETS = (*_ROLE_DEVICES, _PROGRAMMER)
 
 # What each kind of NAME accepts, by Click parameter name.
 _ACCEPTS = {
-    "swarmit-sandbox": {"swarm_id", "calibration_path", "fw_version", "probe"},
+    "swarmit-sandbox": {
+        "swarm_id",
+        "calibration_path",
+        "autostart",
+        "fw_version",
+        "probe",
+    },
     "mari-gateway": {"swarm_id", "schedule", "fw_version", "probe"},
     "app": {"board", "bare", "fw_version", "probe"},
     "file": {"board", "probe"},
@@ -82,6 +89,7 @@ _REFUSALS = {
     "schedule": "--schedule only applies to mari-gateway; a DotBot adopts the "
     "schedule the gateway's beacon advertises.",
     "calibration_path": "--lh2-calibration only applies to swarmit-sandbox.",
+    "autostart": "--autostart only applies to swarmit-sandbox.",
     "fw_version": "-f only applies to roles and apps: it selects the set a name "
     "resolves from.",
     "probe": "programmer is flashed through an external J-Link: select it "
@@ -91,6 +99,19 @@ _REFUSALS = {
     "probe_uid": "--probe-uid only applies to programmer; select a J-Link "
     "with --probe.",
 }
+
+
+def _resolve_autostart(ctx) -> str:
+    """The policy to write: flag, then env and config, then off."""
+    resolved = resolved_from_config(
+        ctx, "autostart", "autostart", "device", default=DEFAULT_AUTOSTART
+    )
+    if resolved.value not in AUTOSTART_POLICIES:
+        raise click.ClickException(
+            f"autostart {resolved.value!r} from {resolved.source} is not a "
+            f"policy; use one of {', '.join(AUTOSTART_POLICIES)}."
+        )
+    return resolved.value
 
 
 @cmd.command()
@@ -123,6 +144,18 @@ _REFUSALS = {
     help=(
         "swarmit-sandbox: an LH2 calibration file (schema 3) to bake into the "
         "config page."
+    ),
+)
+@click.option(
+    "--autostart",
+    type=click.Choice(tuple(AUTOSTART_POLICIES)),
+    default=None,
+    help=(
+        "swarmit-sandbox: when the bootloader starts the flashed app by itself. "
+        "'off' waits for `dotbot swarm start`; 'power-on' also starts it at "
+        "power-on and on the reset button, with no gateway needed. Written to "
+        "the config page, so every flash sets it. Default: [device] autostart "
+        "in your config, else off."
     ),
 )
 @click.option(
@@ -183,6 +216,7 @@ def flash(
     swarm_id,
     schedule,
     calibration_path,
+    autostart,
     board,
     bare,
     fw_version,
@@ -241,6 +275,8 @@ def flash(
                 "--swarm-id 0100), or set swarm_id in your config or the "
                 "site's [connection]."
             )
+        if kind == "swarmit-sandbox":
+            autostart = _resolve_autostart(ctx)
         ensure_nrfjprog()
         flash_role(
             _ROLE_DEVICES[kind],
@@ -250,6 +286,7 @@ def flash(
             bin_dir=artifacts_dir(),
             sn_starting_digits=probe,
             schedule=schedule,
+            autostart=autostart,
         )
         return
 
@@ -295,7 +332,7 @@ def info(probe, yes):
         if not click.confirm("Read it anyway?", default=True):
             raise click.ClickException("Aborted.")
     try:
-        net_id, device_id = read_config_report(probe)
+        net_id, device_id, autostart = read_config_report(probe)
     except RuntimeError as exc:
         raise click.ClickException(f"Could not read the device: {exc}") from exc
 
@@ -311,3 +348,4 @@ def info(probe, yes):
     else:
         click.echo("config:    provisioned")
         click.echo(f"  net-id:  0x{net_id}")
+        click.echo(f"  autostart: {autostart}")

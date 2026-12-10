@@ -27,6 +27,7 @@ from .nrf import (
     flash_nrf_one_core,
     pick_last_jlink_snr,
     pick_matching_jlink_snr,
+    read_autostart,
     read_device_id,
     read_net_id,
     reset_device,
@@ -58,9 +59,9 @@ CONFIG_MAGIC_BY_ROLE = {
 CONFIG_MANIFEST_NAME = "config-manifest.json"
 # swarmit_config_t, little-endian and packed: magic, has_net_id, net_id,
 # station_mask, sixteen 3x3 float32 matrices by slot, sixteen valid_mm[4] by
-# slot, site_name[16], calibration_id[8]; 872 bytes. Every byte the
-# calibration does not set is 0xFF, the erase state the firmware reads as
-# "absent"; slots outside the mask are ignored.
+# slot, site_name[16], calibration_id[8], autostart, reserved[3]; 876 bytes.
+# Every byte the calibration does not set is 0xFF, the erase state the
+# firmware reads as "absent"; slots outside the mask are ignored.
 LH2_MATRIX_BYTES = 3 * 3 * 4
 LH2_VALID_MM_BYTES = 4 * 4
 LH2_MAX_HOMOGRAPHIES = 16
@@ -73,7 +74,13 @@ SWARMIT_CONFIG_SITE_OFFSET = (
     SWARMIT_CONFIG_VALID_MM_OFFSET + LH2_MAX_HOMOGRAPHIES * LH2_VALID_MM_BYTES
 )
 SWARMIT_CONFIG_SITE_BYTES = 16 + 8
-SWARMIT_CONFIG_BYTES = SWARMIT_CONFIG_SITE_OFFSET + SWARMIT_CONFIG_SITE_BYTES
+SWARMIT_CONFIG_AUTOSTART_OFFSET = SWARMIT_CONFIG_SITE_OFFSET + SWARMIT_CONFIG_SITE_BYTES
+SWARMIT_CONFIG_BYTES = SWARMIT_CONFIG_AUTOSTART_OFFSET + 4
+# When the sandbox bootloader starts the user app without an explicit start:
+# swarmit's swrmt_autostart_t, by the name the CLI and config take. The
+# firmware reads any other value, erased flash included, as off.
+AUTOSTART_POLICIES = {"off": 0, "power-on": 1}
+DEFAULT_AUTOSTART = "off"
 # Application images are linked after the bootloader.
 APP_FLASH_BASE_ADDR = 0x00010000
 # Programmer bring-up files
@@ -184,7 +191,17 @@ def load_calibration_file(path: Path):
     return calibration
 
 
-def swarmit_config_page(net_id_value: int, calibration=None) -> bytes:
+def autostart_name(value: int) -> str:
+    """The policy a stored byte means to the firmware."""
+    for name, policy in AUTOSTART_POLICIES.items():
+        if policy == value:
+            return name
+    return DEFAULT_AUTOSTART
+
+
+def swarmit_config_page(
+    net_id_value: int, calibration=None, autostart: str = DEFAULT_AUTOSTART
+) -> bytes:
     """The sandbox host's whole config page, `swarmit_config_t`."""
     from dotbot.calibration.lighthouse2 import (
         homography_as_float32,
@@ -212,7 +229,10 @@ def swarmit_config_page(net_id_value: int, calibration=None) -> bytes:
             page[offset : offset + LH2_VALID_MM_BYTES] = valid_mm_as_bytes(
                 station.valid_mm
             )
-        page[SWARMIT_CONFIG_SITE_OFFSET:] = site_fields_as_bytes(calibration)
+        page[SWARMIT_CONFIG_SITE_OFFSET:SWARMIT_CONFIG_AUTOSTART_OFFSET] = (
+            site_fields_as_bytes(calibration)
+        )
+    page[SWARMIT_CONFIG_AUTOSTART_OFFSET] = AUTOSTART_POLICIES[autostart]
     return bytes(page)
 
 
@@ -221,11 +241,16 @@ def gateway_config_page(net_id_value: int) -> bytes:
     return struct.pack("<III", CONFIG_MAGIC_BY_ROLE["gateway"], 1, net_id_value)
 
 
-def config_page(role: str, net_id_value: int, calibration=None) -> bytes:
+def config_page(
+    role: str,
+    net_id_value: int,
+    calibration=None,
+    autostart: str = DEFAULT_AUTOSTART,
+) -> bytes:
     """The config page `role` boots from."""
     if role == "gateway":
         return gateway_config_page(net_id_value)
-    return swarmit_config_page(net_id_value, calibration)
+    return swarmit_config_page(net_id_value, calibration, autostart)
 
 
 def create_config_hex(dest: Path, page: bytes) -> None:
@@ -262,6 +287,7 @@ def build_manifest_payload(
     fw_version: str,
     net_id_hex: str,
     calibration_hex: str | None = None,
+    autostart: str | None = None,
 ) -> dict:
     created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return {
@@ -274,6 +300,7 @@ def build_manifest_payload(
         # The calibration's part of the page, inline as hex (620 bytes at
         # most), so a changed calibration never reuses a cached page.
         "calibration": calibration_hex,
+        "autostart": autostart,
         "created_at": created_at,
     }
 
@@ -284,6 +311,7 @@ def manifest_matches(
     fw_version: str,
     net_id_hex: str,
     calibration_hex: str | None = None,
+    autostart: str | None = None,
 ) -> bool:
     if not isinstance(payload, dict):
         return False
@@ -294,6 +322,7 @@ def manifest_matches(
         and payload.get("config_addr") == f"0x{CONFIG_ADDR:08X}"
         and payload.get("magic") == f"0x{CONFIG_MAGIC_BY_ROLE[device]:08X}"
         and payload.get("calibration") == calibration_hex
+        and payload.get("autostart") == autostart
         and isinstance(payload.get("config_hex"), str)
     )
 
@@ -325,6 +354,7 @@ def flash_role(
     sn_starting_digits: str | None = None,
     default_app_name: str | None = None,
     schedule: str | None = None,
+    autostart: str | None = None,
 ) -> None:
     """Flash a device's role: system firmware bundle (app+net cores) + config.
 
@@ -340,6 +370,9 @@ def flash_role(
     ``schedule`` (gateway only) selects the per-schedule net-core image rather
     than the role's default one. The schedule is compiled into the image, so
     naming it here names the image it was built into.
+
+    ``autostart`` (sandbox host only) is the AUTOSTART_POLICIES name written to
+    the config page; None writes off.
     """
     assets = DEVICE_ASSETS[role]
     net_id_val, net_id_hex = net_id
@@ -356,6 +389,19 @@ def flash_role(
             raise click.ClickException(
                 f"Unknown schedule '{schedule}'. Valid schedules: "
                 f"{describe_schedules()}."
+            )
+    if role == "gateway":
+        if autostart is not None:
+            raise click.ClickException(
+                "--autostart only applies to swarmit-sandbox; the gateway runs "
+                "its firmware at every boot."
+            )
+    else:
+        autostart = autostart or DEFAULT_AUTOSTART
+        if autostart not in AUTOSTART_POLICIES:
+            raise click.ClickException(
+                f"Unknown autostart policy '{autostart}'. Valid policies: "
+                f"{', '.join(AUTOSTART_POLICIES)}."
             )
     net_asset = net_image_name(schedule) if schedule else assets["net"]
     if role == "gateway":
@@ -419,7 +465,9 @@ def flash_role(
             )
         calibration = load_calibration_file(calibration_path)
         page = swarmit_config_page(net_id_val, calibration)
-        calibration_hex = page[SWARMIT_CONFIG_MASK_OFFSET:].hex()
+        calibration_hex = page[
+            SWARMIT_CONFIG_MASK_OFFSET:SWARMIT_CONFIG_AUTOSTART_OFFSET
+        ].hex()
         click.echo(
             f"[INFO] calibration: stations "
             f"{', '.join(str(s.index) for s in calibration.stations)}, "
@@ -461,7 +509,9 @@ def flash_role(
         click.echo(
             f"[INFO] loaded manifest {manifest_path}: {json.dumps(manifest, indent=2)}"
         )
-        if manifest_matches(manifest, device, fw_version, net_id_hex, calibration_hex):
+        if manifest_matches(
+            manifest, device, fw_version, net_id_hex, calibration_hex, autostart
+        ):
             candidate = fw_root / manifest["config_hex"]
             if candidate.exists():
                 config_hex = candidate
@@ -496,6 +546,8 @@ def flash_role(
     click.echo(f"[INFO] device: {device}")
     click.echo(f"[INFO] fw_version: {fw_version}")
     click.echo(f"[INFO] network_id: 0x{net_id_hex}")
+    if autostart is not None:
+        click.echo(f"[INFO] autostart: {autostart}")
     click.echo(f"[INFO] app hex: {describe_image(app_hex)}")
     click.echo(f"[INFO] net hex: {describe_image(net_hex)}")
     if role == "gateway":
@@ -512,7 +564,9 @@ def flash_role(
     click.echo(f"[INFO] config hex: {config_hex}")
 
     if not config_hex.exists():
-        create_config_hex(config_hex, config_page(role, net_id_val, calibration))
+        create_config_hex(
+            config_hex, config_page(role, net_id_val, calibration, autostart)
+        )
         click.echo(f"[OK  ] wrote config hex: {config_hex}")
         manifest_payload = build_manifest_payload(
             config_hex,
@@ -520,6 +574,7 @@ def flash_role(
             fw_version,
             net_id_hex,
             calibration_hex=calibration_hex,
+            autostart=autostart,
         )
         write_config_manifest(manifest_path, manifest_payload)
         click.echo(f"[OK  ] wrote config manifest: {manifest_path}")
@@ -606,12 +661,15 @@ def flash_app_image(
     click.secho("\n[INFO] ==== Flash Complete ====\n", fg="green")
 
 
-def read_config_report(sn_starting_digits: str | None = None) -> tuple[str, str]:
-    """Read back (net_id, device_id) from a connected device.
+def read_config_report(
+    sn_starting_digits: str | None = None,
+) -> tuple[str, str, str]:
+    """Read back (net_id, device_id, autostart) from a connected device.
 
     Backend for `dotbot device info`. Returns net_id (or the string
-    "unprovisioned" when the config page has no valid magic) and the
-    64-bit device id. Raises RuntimeError only on a genuine nrfjprog
+    "unprovisioned" when the config page has no valid magic), the
+    64-bit device id, and the autostart policy the firmware reads from the
+    page. Raises RuntimeError only on a genuine nrfjprog
     communication failure — a blank/unprovisioned board is not an error.
     """
     if sn_starting_digits:
@@ -625,7 +683,9 @@ def read_config_report(sn_starting_digits: str | None = None) -> tuple[str, str]
         )
     click.echo(f"[INFO] using J-Link with serial number: {snr}", err=True)
     try:
-        return read_net_id(snr=snr), read_device_id(snr=snr)
+        net_id = read_net_id(snr=snr)
+        autostart = autostart_name(read_autostart(snr=snr))
+        return net_id, read_device_id(snr=snr), autostart
     finally:
         # Reading the config page attaches the debugger to the network core,
         # which resets it. The application core does not notice, so the device
