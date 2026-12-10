@@ -32,7 +32,7 @@ from dotbot.cli._swarm_inject import (
 )
 
 # The subcommands that act on robots, which name their connection first
-_ACTING = {"flash", "start", "stop", "reset"}
+_ACTING = {"flash", "start", "stop", "reset", "autostart"}
 
 _HELP = (
     "Fleet ops over the air: status, start/stop, OTA-flash, monitor, "
