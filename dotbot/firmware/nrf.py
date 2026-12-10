@@ -380,6 +380,26 @@ def read_net_id(snr: str | None = None) -> str:
     return f"{net_id[-4:]}"
 
 
+def read_autostart(snr: str | None = None) -> int:
+    """The autostart byte of the swarmit config page (offset 872), raw.
+
+    Attaches to the network core, so it resets it, like read_net_id.
+    """
+    nrfjprog = which_tool(
+        "nrfjprog.exe",
+        candidates=["/usr/local/bin/nrfjprog", "/usr/bin/nrfjprog"],
+    )
+    args = [nrfjprog, "-f", "NRF53", "--coprocessor", "CP_NETWORK"]
+    args += ["--memrd", "0x0103FB68", "--n", "4"]
+    if snr:
+        args += ["-s", str(snr)]
+    out = run_capture(args)
+    words = _parse_memrd_words(out)
+    if not words:
+        raise RuntimeError(f"Unexpected autostart output: {out.strip()}")
+    return int(words[0], 16) & 0xFF
+
+
 def flash_nrf_both_cores(
     app_hex: Path,
     net_hex: Path,

@@ -33,7 +33,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Mapping, Optional
+from typing import Annotated, Any, Literal, Mapping, Optional
 
 from pydantic import (
     AfterValidator,
@@ -153,6 +153,8 @@ class FwSection(_Strict):
 class DeviceSection(_Strict):
     board: str | None = None
     probe: str | None = None
+    # What `device flash swarmit-sandbox` writes; mirrors AUTOSTART_POLICIES.
+    autostart: Literal["off", "power-on"] | None = None
 
 
 class AreaSection(_Strict):

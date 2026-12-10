@@ -560,7 +560,7 @@ def test_stations_2_and_8_reach_the_wire_and_the_page_by_slot(tmp_path):
         assert np.allclose(H, station.matrix, rtol=1e-6)
 
     page = flash.swarmit_config_page(0x42, flash.load_calibration_file(path))
-    assert len(page) == 872
+    assert len(page) == 876
     assert struct.unpack_from("<4I", page, 0) == (0x57535250, 1, 0x42, 0x0104)
     for slot in range(16):
         matrix = page[16 + 36 * slot : 16 + 36 * (slot + 1)]
