@@ -114,12 +114,39 @@ dotbot device flash mari-gateway --swarm-id 0100 --schedule big -f local --probe
 | `--schedule` | the TSCH schedule image, from a swarmit release that ships it or built by `dotbot fw build mari-gateway --schedule` | - |
 | `--probe` | J-Link serial prefix | J-Link serial prefix |
 | `--lh2-calibration` | - | optional LH2 calibration file (schema 4) to bake in |
+| `--autostart` | - | `off` or `power-on` (or `[device] autostart` from config; default `off`) |
 
 The gateway's schedule is compiled into its net-core image, so `--schedule`
 picks `03app_gateway_net-<schedule>.hex` from the set. swarmit releases that
 include them ship all four; if the release has no image for that schedule, the
 flash says so and suggests `-f latest` or
 `dotbot fw build mari-gateway --schedule <schedule>`.
+
+### Start the app with no gateway: `--autostart`
+
+By default a sandbox host waits in its bootloader after every reset until
+`dotbot swarm start` reaches it through a gateway. `--autostart power-on` makes
+it start the flashed app by itself whenever it is switched on or its reset
+button is pressed, so a robot provisioned once can run with no gateway and no
+host:
+
+```bash
+dotbot device flash swarmit-sandbox --swarm-id 0100 --autostart power-on --probe 77
+dotbot device flash spin --probe 77      # the app it starts; or `dotbot swarm flash`
+```
+
+The policy lives in the config page, and the flash rewrites the whole page, so
+every flash writes one and prints it next to the network id. Put it in
+`dotbot.local.toml` to keep it for every robot you flash in a project:
+
+```bash
+dotbot config set device.autostart power-on
+```
+
+Even with `power-on`, the robot stays in its bootloader after `swarm stop`, a
+crash, an LH2 calibration push or an OTA flash, and when its battery is low or
+its app is missing or half-written. `dotbot device info` and `dotbot swarm info`
+show the policy a robot holds.
 
 ## Which firmware: `-f`
 
@@ -144,8 +171,8 @@ targets to run sandboxed apps over the air.
 dotbot device info --probe 77
 ```
 
-Reports the chip id and network identity. It never fails on a blank board - it
-says *not provisioned* and how to fix it.
+Reports the chip id, network identity and autostart policy. It never fails on
+a blank board - it says *not provisioned* and how to fix it.
 
 ## Flash the programmer
 
