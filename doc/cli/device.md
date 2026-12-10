@@ -135,6 +135,8 @@ dotbot device flash swarmit-sandbox --swarm-id 0100 --autostart power-on --probe
 dotbot device flash spin --probe 77      # the app it starts; or `dotbot swarm flash`
 ```
 
+The robot runs the app from the next time it is switched on.
+
 The policy lives in the config page, and the flash rewrites the whole page, so
 every flash writes one and prints it next to the network id. Put it in
 `dotbot.local.toml` to keep it for every robot you flash in a project:
