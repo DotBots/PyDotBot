@@ -148,7 +148,9 @@ dotbot config set device.autostart power-on
 Even with `power-on`, the robot stays in its bootloader after `swarm stop`, a
 crash, an LH2 calibration push or an OTA flash, and when its battery is low or
 its app is missing or half-written. `dotbot device info` and `dotbot swarm info`
-show the policy a robot holds.
+show the policy a robot holds. On a DotBot v3, holding SW2 (the button that is
+not reset) while switching the robot on also keeps it in its bootloader, so a
+robot with no gateway in reach can still be stopped and reflashed.
 
 ## Which firmware: `-f`
 
